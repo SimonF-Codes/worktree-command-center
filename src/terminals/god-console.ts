@@ -15,6 +15,7 @@ import { FitThrottle } from './fit-throttle';
 import { ctrlClickActivator, openExternalUrl } from './links';
 import { promptForConfirm } from '../ui/prompt-dialog';
 import { NoticeGate } from './notice-gate';
+import { watchDir, describeWatchError } from './watch-dir';
 import { ResumeProbe, shouldStartFresh } from './resume-fallback';
 import { orphanTranscripts, pickResumeFile, projectDirName, stillSuperseded, supersede, type JobRecord, type Transcript } from './resume-target';
 
@@ -233,13 +234,24 @@ export class GodConsole {
 		// Its only job here is to resync the draft tracker: a turn ending bounds how long a
 		// mis-tracked draft can hold the queue. It does NOT mean "flush anyway" — the gate
 		// decides, and refuses while the keyboard is demonstrably busy.
-		try {
-			this.readyWatcher = fs.watch(this.opts.godHomeDir, (_evt, file) => {
-				if (file !== '.cos-ready') return;
-				try { fs.unlinkSync(path.join(this.opts.godHomeDir, '.cos-ready')); } catch { /* ignore */ }
-				this.gate.ready();
-			});
-		} catch { /* home dir gone / watch unsupported — the badge still offers a way through */ }
+		this.armReadyWatcher();
+	}
+
+	/** Null if the home dir is gone or watching is unsupported (watchDir). The badge still offers a
+	 *  way through. */
+	private armReadyWatcher(): void {
+		this.readyWatcher = watchDir(this.opts.godHomeDir, {}, (_evt, file) => {
+			if (file !== '.cos-ready') return;
+			try { fs.unlinkSync(path.join(this.opts.godHomeDir, '.cos-ready')); } catch { /* ignore */ }
+			this.gate.ready();
+		}, (err, w) => {
+			if (this.readyWatcher === w) this.readyWatcher = null;
+			// The home dir belongs to the app and nothing removes it while the console is alive, so
+			// this is unexpected: always say so. There is no re-arm. The watcher only bounds draft-
+			// tracker drift, and without it the badge's manual release still works. A refresh does
+			// not re-arm it either, because render() is the only caller.
+			console.warn(`[god] ${this.opts.instanceName ?? 'Kane'}: ready-marker watcher on ${this.opts.godHomeDir} stopped (${describeWatchError(err)}); queued notices now wait for the badge`);
+		});
 	}
 
 	/** Build args/env, create Kane's session bridge, wire it, and start it. Called from render()

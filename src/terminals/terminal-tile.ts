@@ -28,6 +28,7 @@ import { identityFields, type SessionIdentity } from './lineage';
 import { isolationInstruction, modeChip, sessionMode, writeGateEnv, canEscalate, DEFAULT_POLICY, type Mode, type TaskClass, type RungCeiling, type IsolationPolicy } from '../core/isolation';
 import { claimsDirOf } from '../../pty-sidecar/claims-store.cjs';
 import { loadWebglRenderer, type RendererFallback } from './webgl-renderer';
+import { watchDir, describeWatchError } from './watch-dir';
 
 function delay(ms: number): Promise<void> {
 	return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -36,6 +37,10 @@ function delay(ms: number): Promise<void> {
 /** How long a released backlog waits so the keystroke that emptied the box lands first. Nothing
  *  to do with sendLine's 250/900ms Enter pair. */
 const FLUSH_SETTLE_MS = 250;
+
+/** How long after the ready-marker watcher dies before checking whether its worktree is gone (see
+ *  armReadyWatcher). This gives a removal that is still in progress time to finish. */
+const READY_WATCH_SETTLE_MS = 2000;
 
 export interface TerminalTileOpts {
 	tileId: number;
@@ -349,20 +354,35 @@ export class TerminalTile implements StageTile {
 		this.resizeObs = new ResizeObserver(() => this.fitSoon());
 		this.resizeObs.observe(body);
 
-		// Watch for the Claude-hook "ready" marker in this worktree.
-		try {
-			this.readyWatcher = fs.watch(this.opts.worktree.worktreePath, (_evt, file) => {
-				if (file === '.cos-ready') {
-					try { fs.unlinkSync(path.join(this.opts.worktree.worktreePath, '.cos-ready')); } catch { /* ignore */ }
-					this.setIdle(true);
-					this.gate.ready();   // bound draft-tracker drift to one turn (see notice-gate.ts)
-					this.opts.onReady?.(this);
-				}
-			});
-		} catch { /* worktree gone / watch unsupported */ }
+		this.armReadyWatcher();
 
 		// Tiles render uncentered: start on the satellite cadence until setCentered says otherwise.
 		this.updateSuspension();
+	}
+
+	/** Watch for the Claude-hook "ready" marker in this worktree. Null if the worktree is gone or
+	 *  watching is unsupported (watchDir). */
+	private armReadyWatcher(): void {
+		const dir = this.opts.worktree.worktreePath;
+		this.readyWatcher = watchDir(dir, {}, (_evt, file) => {
+			if (file === '.cos-ready') {
+				try { fs.unlinkSync(path.join(this.opts.worktree.worktreePath, '.cos-ready')); } catch { /* ignore */ }
+				this.setIdle(true);
+				this.gate.ready();   // bound draft-tracker drift to one turn (see notice-gate.ts)
+				this.opts.onReady?.(this);
+			}
+		}, (err, w) => {
+			if (this.readyWatcher === w) this.readyWatcher = null;
+			// Prune and move-repo remove or relocate this worktree by design, and that is how this
+			// watcher normally dies, often along with the tile. That path stays quiet. Check only
+			// after READY_WATCH_SETTLE_MS: on Windows the error fires while the removal is still in
+			// progress. Warn only if the worktree is still there, which means the watcher died for
+			// some other reason and the tile has lost its turn-end signal.
+			window.setTimeout(() => {
+				if (!fs.existsSync(dir)) return;
+				console.warn(`[tile] ${this.name}: ready-marker watcher on ${dir} stopped (${describeWatchError(err)}); this tile no longer sees turns end`);
+			}, READY_WATCH_SETTLE_MS);
+		});
 	}
 
 	/** The WebGL renderer is not drawing this tile (webgl-renderer.ts): redraw with the DOM one and
