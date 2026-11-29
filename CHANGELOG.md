@@ -5,6 +5,28 @@ landed on `main`.
 
 ## Unreleased
 
+**🛟 A watched directory being removed no longer crashes the window**
+- None of the app's six `fs.watch` watchers had an `error` listener. An `FSWatcher` with no listener
+  throws when it errors, and in the renderer that is an uncaught exception in the window. The app
+  triggers it itself: prune and move-repo remove or relocate worktrees that tiles are watching, and
+  on Windows under Node 20 that raises `EPERM` on the watcher (seen across 14 tests in PR #8).
+- All six now go through one helper, `watchDir()` (`src/terminals/watch-dir.ts`). It attaches the
+  listener before it returns the watcher. On an error it closes the watcher, the call site nulls its
+  handle, and the error is reported once. Each watcher recovers in its own way:
+  - The **coordination-dir watcher** falls back to the 30 s worktree scan, which never depended on
+    it.
+  - The **overseer outbox** watcher is re-armed the next time the overseer console is shown.
+  - The **connectors** and **session-request** watchers, which are recursive and which nothing else
+    re-arms, are re-armed **once**, 2 s later. A second error leaves them down and logs it. There is
+    no retry loop.
+  - A **tile's ready-marker** watcher dies with its worktree on every prune, so it stays quiet. It
+    warns only if the worktree is still there 2 s later.
+  - The **overseer's ready-marker** watcher warns straight away, because nothing removes its home
+    directory.
+- Watchers that are working behave exactly as before. Change events, debounces and scan rate limits
+  are unchanged. The tests emit the error from fake watchers, so they run the same on every
+  platform.
+
 **🌳 The stage as a lineage tree, with a two-slot Side Panel — behind `v2.treeStage` (default off)**
 - Tree Stage step P4b. With the setting on, the stage draws **one node per session** — the
   overseer at the root on the left, depth running right, edges from `parentSessionId` — and

@@ -24,6 +24,7 @@ import { decideCenter, type SpotlightState } from './focus-decider';
 import { partitionByHidden } from './session-partition';
 import { SPAWN_MODELS } from './spawn-models';
 import { normalizeToolbarState, type ToolbarState } from './toolbar-state';
+import { watchDir, describeWatchError } from './watch-dir';
 import { GodConsole } from './god-console';
 import { godIndexOf, godRecords, highestGodIndex, PRIMARY_GOD_INDEX } from './god-sessions';
 import { slug as godSlug, formatFloorSnapshot, formatFloorIndex, parseOutboxMessage, spawnExtrasOf, spawnReceipt, type SpawnReceipt, resolveTellTarget, remapWatchers, planClose, closeResultText, EFFORT_LEVELS, type OutboxMessage, type CloseCandidate, type GodSelfImprove } from './god';
@@ -85,6 +86,9 @@ const TELL_RETRY_INTERVAL_MS = 5000;
 const TELL_MAX_WAIT_MS = 40000;
 /** The floor feed's cadence: per-terminal snapshots, INDEX.md and state.json, all in one pass. */
 const FLOOR_FEED_MS = 4000;
+/** How long after the connectors watcher dies before its single re-arm (connectorsWatcherLost). This
+ *  gives a directory that is being removed or replaced time to settle before it is watched again. */
+const CONNECTORS_REARM_MS = 2000;
 /** How long the transcript-off warning stays up — long enough to be seen from across the room. */
 const TRANSCRIPT_OFF_TOAST_MS = 60_000;
 /** Paths compare case-insensitively where the filesystem does. */
@@ -260,6 +264,9 @@ export class TerminalsGrid {
 	private spotlightTimer: number | null = null;
 	private godOutboxWatcher: import('fs').FSWatcher | null = null;
 	private connectorsWatcher: import('fs').FSWatcher | null = null;
+	/** The connectors watcher's single re-arm has been used (see connectorsWatcherLost). */
+	private connectorsRearmed = false;
+	private connectorsRearmTimer: number | null = null;
 	/** V2 step 10: each session's own request directory (session-channel.ts). */
 	private sessionChannel: SessionChannel | null = null;
 	private connectors: ConnectorConfig[] = [];
@@ -449,7 +456,7 @@ export class TerminalsGrid {
 		void this.scanWorktrees();
 		this.scanTimer = window.setInterval(() => { void this.scanWorktrees().then(() => this.board?.refresh()); }, 30_000);
 		try {
-			this.coordWatcher = (await import('fs')).watch(this.coordDir, (_evt, filename) => {
+			this.coordWatcher = watchDir(this.coordDir, {}, (_evt, filename) => {
 				const fn = String(filename ?? '');
 				// Our own ledger write + the GOD feed dirs must never trigger a worktree rescan loop.
 				if (fn === 'worktrees.md' || fn.startsWith('floor') || fn.startsWith('god-outbox') || fn.startsWith('god-inbox') || fn.startsWith('connectors')) return;
@@ -460,6 +467,11 @@ export class TerminalsGrid {
 				// ran (2026-07-22), i.e. THE lag. The 30s timer still guarantees freshness.
 				const wait = Math.max(500, 10_000 - (Date.now() - this.lastScanAt));
 				this.scanDebounce = window.setTimeout(() => { void this.scanWorktrees().then(() => this.board?.refresh()); }, wait);
+			}, (err, w) => {
+				// scanTimer above runs independently of this watcher and keeps going, so losing the
+				// watcher costs freshness (up to 30s), not the ledger. The next mount() arms a new one.
+				if (this.coordWatcher === w) this.coordWatcher = null;
+				console.warn(`[grid] coordination watcher on ${this.coordDir} stopped (${describeWatchError(err)}); falling back to the 30s worktree scan`);
 			});
 		} catch { /* coordDir may not exist yet; the timer still covers it */ }
 
@@ -1505,7 +1517,13 @@ export class TerminalsGrid {
 			const out = this.outboxDir();
 			fsSync.mkdirSync(out, { recursive: true });
 			this.drainOutbox();
-			this.godOutboxWatcher = fsSync.watch(out, () => this.drainOutbox());
+			this.godOutboxWatcher = watchDir(out, {}, () => this.drainOutbox(), (err, w) => {
+				// No re-arm here. startFloorFeed() calls armOutbox() every time the overseer console is
+				// created or shown, and armOutbox's guard re-arms a null handle. Until then the outbox is
+				// not drained, and the warning says so.
+				if (this.godOutboxWatcher === w) this.godOutboxWatcher = null;
+				console.warn(`[grid] god outbox watcher on ${out} stopped (${describeWatchError(err)}); the outbox is not drained until the overseer console is next shown`);
+			});
 		} catch { /* outbox unavailable */ }
 	}
 
@@ -1520,8 +1538,24 @@ export class TerminalsGrid {
 			const root = this.connectorsRootDir();
 			fsSync.mkdirSync(root, { recursive: true });
 			this.drainConnectors();
-			this.connectorsWatcher = fsSync.watch(root, { recursive: true }, () => this.drainConnectors());
+			this.connectorsWatcher = watchDir(root, { recursive: true }, () => this.drainConnectors(), (err, w) => this.connectorsWatcherLost(root, err, w));
 		} catch { /* connectors unavailable */ }
+	}
+
+	/** The connectors watcher errored and has been closed. Nothing else re-arms it while the grid is
+	 *  alive, and connector requests wait on it, so this re-arms it ONCE after CONNECTORS_REARM_MS.
+	 *  armConnectors() recreates the directory and drains whatever arrived in the meantime. If it
+	 *  fails a second time it stays down and the warning says so. There is no retry loop. */
+	private connectorsWatcherLost(root: string, err: Error, w: import('fs').FSWatcher): void {
+		if (this.connectorsWatcher === w) this.connectorsWatcher = null;
+		const why = describeWatchError(err);
+		if (this.connectorsRearmed) {
+			console.warn(`[grid] connectors watcher on ${root} stopped again (${why}); not re-arming, so connector requests are not drained until the app restarts`);
+			return;
+		}
+		this.connectorsRearmed = true;
+		console.warn(`[grid] connectors watcher on ${root} stopped (${why}); re-arming once`);
+		this.connectorsRearmTimer = window.setTimeout(() => { this.connectorsRearmTimer = null; this.armConnectors(); }, CONNECTORS_REARM_MS);
 	}
 
 	/** Every live session as the request channel sees it: the app's own records, overseer included.
@@ -1624,6 +1658,7 @@ export class TerminalsGrid {
 		if (this.floorTimer !== null) { window.clearInterval(this.floorTimer); this.floorTimer = null; }
 		this.godOutboxWatcher?.close(); this.godOutboxWatcher = null;
 		this.connectorsWatcher?.close(); this.connectorsWatcher = null;
+		if (this.connectorsRearmTimer !== null) { window.clearTimeout(this.connectorsRearmTimer); this.connectorsRearmTimer = null; }
 	}
 
 	/** Dump each live session's recent output to coordDir/floor/<id>-<slug>.md + an INDEX.md,

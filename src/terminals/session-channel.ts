@@ -26,6 +26,7 @@ import {
 import { evaluateAccept, evaluateDecline, evaluatePropose, staleOnEnd, type SpawnProposal } from '../core/proposals';
 import { foldProposals } from '../../pty-sidecar/proposals-core.cjs';
 import { foldCached } from './append-log-cache';
+import { watchDir, describeWatchError } from './watch-dir';
 
 /** Every proposal in a coordination directory, folded. An unreadable file reads as none. Re-folded
  *  only when the file changed (append-log-cache.ts): the panel previews every open proposal on
@@ -58,11 +59,18 @@ export interface SessionChannelDeps {
 	now?: () => number;
 }
 
+/** How long after the watcher dies before its single re-arm (watcherLost). This gives a directory
+ *  that is being removed or replaced time to settle before it is watched again. */
+const REARM_MS = 2000;
+
 /** A session id is a uuid; anything else in sessions/ is not a session's directory. */
 const SESSION_DIR = /^[A-Za-z0-9_-]{1,128}$/;
 
 export class SessionChannel {
 	private watcher: fsSync.FSWatcher | null = null;
+	/** The watcher's single re-arm has been used (see watcherLost). */
+	private rearmed = false;
+	private rearmTimer: ReturnType<typeof setTimeout> | null = null;
 	/** Requests are handled one at a time, in claim order: the proposal cap and an assign both read
 	 *  state that the previous request may just have changed. */
 	private chain: Promise<void> = Promise.resolve();
@@ -78,11 +86,31 @@ export class SessionChannel {
 		try {
 			fsSync.mkdirSync(this.root(), { recursive: true });
 			this.drain();
-			this.watcher = fsSync.watch(this.root(), { recursive: true }, () => this.drain());
+			this.watcher = watchDir(this.root(), { recursive: true }, () => this.drain(), (err, w) => this.watcherLost(err, w));
 		} catch { /* channel unavailable */ }
 	}
 
-	dispose(): void { try { this.watcher?.close(); } catch { /* already closed */ } this.watcher = null; }
+	/** The watcher errored and has been closed. Nothing else re-arms this channel while the grid is
+	 *  alive, and a session waiting on a receipt waits on it, so it is re-armed ONCE after
+	 *  REARM_MS. arm() recreates sessions/ and drains whatever arrived in the meantime. If it fails a
+	 *  second time it stays down and the warning says so. There is no retry loop. */
+	private watcherLost(err: Error, w: fsSync.FSWatcher): void {
+		if (this.watcher === w) this.watcher = null;
+		const why = describeWatchError(err);
+		if (this.rearmed) {
+			console.warn(`[session-channel] watcher on ${this.root()} stopped again (${why}); not re-arming, so session requests are not answered until the app restarts`);
+			return;
+		}
+		this.rearmed = true;
+		console.warn(`[session-channel] watcher on ${this.root()} stopped (${why}); re-arming once`);
+		this.rearmTimer = setTimeout(() => { this.rearmTimer = null; this.arm(); }, REARM_MS);
+	}
+
+	dispose(): void {
+		if (this.rearmTimer !== null) { clearTimeout(this.rearmTimer); this.rearmTimer = null; }
+		try { this.watcher?.close(); } catch { /* already closed */ }
+		this.watcher = null;
+	}
 
 	/** Resolves once every request claimed so far has its receipt. For tests and shutdown. */
 	idle(): Promise<void> { return this.chain; }
