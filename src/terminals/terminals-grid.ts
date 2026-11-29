@@ -1542,15 +1542,16 @@ export class TerminalsGrid {
 		} catch { /* connectors unavailable */ }
 	}
 
-	/** The connectors watcher errored and has been closed. Nothing else re-arms it while the grid is
-	 *  alive, and connector requests wait on it, so this re-arms it ONCE after CONNECTORS_REARM_MS.
+	/** The connectors watcher errored and has been closed. Connector requests wait on it and must not
+	 *  depend on the overseer console being shown, so this re-arms it ONCE after CONNECTORS_REARM_MS.
 	 *  armConnectors() recreates the directory and drains whatever arrived in the meantime. If it
-	 *  fails a second time it stays down and the warning says so. There is no retry loop. */
+	 *  fails a second time it stays down until startFloorFeed() next runs (the overseer console is
+	 *  created or shown), and the warning says so. There is no retry loop. */
 	private connectorsWatcherLost(root: string, err: Error, w: import('fs').FSWatcher): void {
 		if (this.connectorsWatcher === w) this.connectorsWatcher = null;
 		const why = describeWatchError(err);
 		if (this.connectorsRearmed) {
-			console.warn(`[grid] connectors watcher on ${root} stopped again (${why}); not re-arming, so connector requests are not drained until the app restarts`);
+			console.warn(`[grid] connectors watcher on ${root} stopped again (${why}); not re-arming, so connector requests are not drained until the overseer console is next shown`);
 			return;
 		}
 		this.connectorsRearmed = true;
@@ -1646,12 +1647,15 @@ export class TerminalsGrid {
 		return { ok: true, spawned: { terminal: tile.name, branch: tile.branch, sessionId: tile.sessionId, ...(tile.isolation ? { mode: tile.isolation } : {}) } };
 	}
 
-	/** Begin writing terminal snapshots while the console is open (the outbox watcher is already
-	 *  armed from construction — this only (re-)confirms it, cheaply, via armOutbox's own guard). */
+	/** Begin writing terminal snapshots while the console is open. The outbox and connectors watchers
+	 *  are already armed from construction; this (re-)confirms both, cheaply, via their own guards, so
+	 *  everything stopFloorFeed() closes is armed again here. Each guard returns early on a live
+	 *  handle, so a start never stacks a second watcher. */
 	private startFloorFeed(): void {
 		this.writeFloorSnapshot();
 		if (this.floorTimer === null) this.floorTimer = window.setInterval(() => this.writeFloorSnapshot(), FLOOR_FEED_MS);
 		this.armOutbox();
+		this.armConnectors();
 	}
 
 	private stopFloorFeed(): void {
