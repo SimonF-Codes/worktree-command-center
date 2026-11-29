@@ -45,8 +45,8 @@ afterEach(() => {
 
 function tile(worktreePath: string): Armable & { idle: boolean } {
 	const t = Object.create(TerminalTile.prototype) as Armable & Record<string, unknown>;
-	Object.assign(t, { opts: { worktree: { worktreePath } }, displayName: 'wt-main-1', gate: { ready: vi.fn() }, idle: false, idleSinceTs: null, readyWatcher: null });
-	return t as Armable & { idle: boolean };
+	Object.assign(t, { opts: { worktree: { worktreePath } }, displayName: 'wt-main-1', gate: { ready: vi.fn() }, idle: false, idleSinceTs: null, readyWatcher: null, pacer: { dispose: vi.fn() } });
+	return t as Armable & { idle: boolean; kill: () => void };
 }
 function god(godHomeDir: string): Armable & { gate: { ready: ReturnType<typeof vi.fn> } } {
 	const g = Object.create(GodConsole.prototype) as Armable & Record<string, unknown>;
@@ -100,6 +100,17 @@ describe('TerminalTile readyWatcher', () => {
 		vi.advanceTimersByTime(2000);
 		expect(warn).toHaveBeenCalledTimes(1);
 		expect(String(warn.mock.calls[0]![0])).toMatch(/\[tile\] wt-main-1: ready-marker watcher .* stopped \(EPERM\)/);
+	});
+
+	it('a tile killed during the settle window: the pending check is cleared, so a gone tile never warns (B15)', () => {
+		const t = tile(dir); // the worktree is still there, so an uncleared check WOULD warn
+		t.armReadyWatcher();
+		watchers[0]!.emit('error', eperm());
+		expect(vi.getTimerCount()).toBe(1);
+		t.kill();
+		expect(vi.getTimerCount()).toBe(0);
+		vi.advanceTimersByTime(10_000);
+		expect(warn).not.toHaveBeenCalled();
 	});
 
 	it('a worktree that does not exist yet: no watcher, no throw', () => {

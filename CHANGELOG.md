@@ -15,6 +15,11 @@ landed on `main`.
   overseer console being shown, as the outbox already had. The warning now says so, where it used to
   say "until the app restarts".
 
+**🧹 A closed tile's ready-marker check no longer outlives it**
+- When a tile's ready-marker watcher died, the 2 s check for whether its worktree was really gone
+  was scheduled and never stored, so closing the tile did not cancel it. At worst it logged a
+  warning naming a tile that no longer existed. The tile now keeps the timer and `kill()` clears it.
+
 **🛟 A watched directory being removed no longer crashes the window**
 - None of the app's six `fs.watch` watchers had an `error` listener. An `FSWatcher` with no listener
   throws when it errors, and in the renderer that is an uncaught exception in the window. The app
