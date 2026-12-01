@@ -5,6 +5,21 @@ landed on `main`.
 
 ## Unreleased
 
+**🔌 Stopping and restarting the floor feed no longer leaves the connector channel dead**
+- `stopFloorFeed()` closed both the overseer outbox watcher and the connectors watcher, but
+  `startFloorFeed()` re-armed only the outbox. After one stop/start cycle, connector requests were no
+  longer drained, and nothing logged it. `startFloorFeed()` now re-arms the connectors watcher too,
+  through `armConnectors()`'s own guard, so a start on a live watcher is a no-op and never adds a
+  second one.
+- This also gives the connectors watcher a second way back after its single re-arm is used up: the
+  overseer console being shown, as the outbox already had. The warning now says so, where it used to
+  say "until the app restarts".
+
+**🧹 A closed tile's ready-marker check no longer outlives it**
+- When a tile's ready-marker watcher died, the 2 s check for whether its worktree was really gone
+  was scheduled and never stored, so closing the tile did not cancel it. At worst it logged a
+  warning naming a tile that no longer existed. The tile now keeps the timer and `kill()` clears it.
+
 **🛟 A watched directory being removed no longer crashes the window**
 - None of the app's six `fs.watch` watchers had an `error` listener. An `FSWatcher` with no listener
   throws when it errors, and in the renderer that is an uncaught exception in the window. The app
@@ -17,7 +32,7 @@ landed on `main`.
     it.
   - The **overseer outbox** watcher is re-armed the next time the overseer console is shown.
   - The **connectors** and **session-request** watchers, which are recursive and which nothing else
-    re-arms, are re-armed **once**, 2 s later. A second error leaves them down and logs it. There is
+    re-arms on its own, are re-armed **once**, 2 s later. A second error leaves them down and logs it. There is
     no retry loop.
   - A **tile's ready-marker** watcher dies with its worktree on every prune, so it stays quiet. It
     warns only if the worktree is still there 2 s later.
