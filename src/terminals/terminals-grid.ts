@@ -1198,12 +1198,10 @@ export class TerminalsGrid {
 		if (this.tiles.some((t) => t.tileId === id)) { this.doCenter(id); this.focusCentered(); }
 	}
 
+	/** The classifier state the floor feed, the sidebar and the tree stage show. It is classifyOne
+	 *  so it cannot drift from the markers and the queue: it was a copy, and missed the busy gate. */
 	private tileState(t: StageTile): string {
-		const o = t.recentOutput();
-		if (looksLikePrompt(o)) return 'prompt';
-		if (looksLikeMenu(o)) return 'menu';
-		if (looksErrored(o)) return 'errored';
-		return this.idleTiles.has(t.tileId) ? 'idle' : 'running';
+		return classifyOne(t.recentOutput(), this.idleTiles.has(t.tileId));
 	}
 
 	/** Floor snapshot for the phone view: every session (+ Kane) with state + recent output. */

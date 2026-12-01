@@ -5,6 +5,21 @@ landed on `main`.
 
 ## Unreleased
 
+**🆘 "Needs help" no longer fires at a worker that is still working**
+- The help flag came from `looksErrored`, a bare match on words such as *error* or *failed*
+  anywhere in the last 20 lines. Nothing checked whether the session was mid-turn. So a working
+  session that printed, quoted or wrote the word was flagged 🆘. Its tooltip says "looks stuck or
+  errored". The spotlight already ignored the word while a turn ran; the markers, the toast, the top
+  bar queue, the sidebar dot, the tree badge and `attention.jsonl` did not.
+- `classifyOne` now raises `errored` only when Claude Code's `esc to interrupt` status bar is not
+  on screen. A prompt or menu still wins mid-turn, and a settled screen that looks errored still
+  asks for help, including a session whose Claude process died back to a shell.
+- The grid's private `tileState` was a copy of `classifyOne` without the gate. It feeds the floor
+  state, the sidebar and the tree stage, and it now calls `classifyOne`.
+- `attention.jsonl` records fewer `help` intervals from now on. Rows already written are unchanged,
+  so a metric that counts `help` time across this change sees a drop that reflects the fix, not
+  fewer stuck sessions.
+
 **🛟 A watched directory being removed no longer crashes the window**
 - None of the app's six `fs.watch` watchers had an `error` listener. An `FSWatcher` with no listener
   throws when it errors, and in the renderer that is an uncaught exception in the window. The app
