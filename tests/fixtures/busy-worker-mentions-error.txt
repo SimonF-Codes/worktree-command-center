@@ -1,0 +1,20 @@
+      74 +  it('a settled screen that looks errored still asks for help',
+         + () => {
+      75 +    expect(classifyOne('Error: boom', true)).toBe('errored');
+      76 +    // Not busy and not idle: a session whose Claude process di
+         +ed to a shell never writes the
+      77 +    // ready marker, so the idle flag stays false — this is the
+         + case help exists for.
+      78 +    expect(classifyOne("'claude' is not recognized as a command
+         +", false)).toBe('errored');
+      79 +  });
+      80 +});
+  ⎿  (files that changed while this command ran, by the command or by
+     another process; a convenience view, not a review or audit of the
+     command)
+✻ Symbioting… (1m 33s · ↓ 8.3k tokens)
+  ⎿  Tip: Use /btw to ask a side question without interrupting Claude
+────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on · 1 shell · esc to interrupt · ↓ to manage

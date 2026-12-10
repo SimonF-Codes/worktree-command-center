@@ -1,5 +1,5 @@
 import { looksLikePrompt } from './chat-room';
-import { looksLikeMenu, looksErrored } from './prompt-detect';
+import { looksLikeMenu, looksErrored, looksBusy } from './prompt-detect';
 
 export type AttentionState = 'prompt' | 'menu' | 'errored' | 'idle';
 export interface AttentionInput { id: number; name: string; repo: string; output: string; idle: boolean; }
@@ -8,7 +8,7 @@ export interface AttentionItem { id: number; name: string; repo: string; state: 
 /** The three things a tab can be flagging, coarser than AttentionState — used for the per-tab
  *  marker + the pop-up notification, which distinguish only these buckets:
  *   - `input` : a permission prompt or selection menu is waiting on the user (prompt | menu)
- *   - `help`  : the session looks stuck / errored and wants a human (errored)
+ *   - `help`  : the session is not mid-turn and its screen looks errored (errored)
  *   - `done`  : the session finished its turn and is idle (idle) */
 export type AttentionKind = 'input' | 'help' | 'done';
 
@@ -16,11 +16,16 @@ const RANK: Record<AttentionState, number> = { prompt: 0, menu: 1, errored: 2, i
 
 /** Classify ONE terminal's recent output + idle flag, using the same precedence as the queue
  *  (prompt > menu > errored > idle). `'running'` means nothing to flag — busy and clean. Single
- *  source of truth shared by the topbar queue, the per-tab markers, and the notifications. */
+ *  source of truth shared by the topbar queue, the per-tab markers, the notifications, the floor
+ *  state (sidebar dots, phone feed) and the tree stage's node badges.
+ *
+ *  `errored` is not raised while a turn is visibly running ("esc to interrupt" on screen):
+ *  looksErrored is a bare word match, so a working session that merely prints or quotes the word
+ *  "error" would otherwise read as stuck. A prompt or menu still wins mid-turn — those block. */
 export function classifyOne(output: string, idle: boolean): AttentionState | 'running' {
 	if (looksLikePrompt(output)) return 'prompt';
 	if (looksLikeMenu(output)) return 'menu';
-	if (looksErrored(output)) return 'errored';
+	if (!looksBusy(output) && looksErrored(output)) return 'errored';
 	return idle ? 'idle' : 'running';
 }
 
