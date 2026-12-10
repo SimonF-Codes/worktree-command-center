@@ -1,16 +1,17 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { EventEmitter } from 'events';
 import * as path from 'path';
+import * as fs from 'fs';
 
 // The grid's three fs watchers (coordWatcher, godOutboxWatcher, connectorsWatcher), each made to
 // error synthetically. fs.watch is replaced by fake emitters, so no real directory is removed and
 // nothing depends on the platform or the Node version. A real removal raises EPERM only on Windows
 // under Node 20 (PR #8). Every other fs call goes to the real module, which the harness needs.
-class FakeWatcher extends EventEmitter { close = vi.fn(); constructor(public dir: string, public opts: unknown) { super(); } }
+class FakeWatcher extends EventEmitter { close = vi.fn(); constructor(public dir: string, public opts: unknown, public listener?: (evt: string, file: string) => void) { super(); } }
 const watchers: FakeWatcher[] = [];
 vi.mock('fs', async (importOriginal) => {
 	const real = await importOriginal<typeof import('fs')>();
-	const watch = (dir: string, opts: unknown) => { const w = new FakeWatcher(String(dir), opts); watchers.push(w); return w; };
+	const watch = (dir: string, opts: unknown, listener?: (evt: string, file: string) => void) => { const w = new FakeWatcher(String(dir), opts, listener); watchers.push(w); return w; };
 	return { ...real, watch, default: { ...real, watch } };
 });
 
@@ -113,5 +114,48 @@ describe('connectorsWatcher', () => {
 		expect(warnings(/connectors watcher .* stopped again/)).toBe(1);
 		expect(timeouts.length).toBe(before); // no second re-arm: no retry loop
 		expect(live(root)).toHaveLength(0);
+	});
+});
+
+describe('floor feed stop/start (B14)', () => {
+	type Feed = { stopFloorFeed: () => void; startFloorFeed: () => void };
+	const feed = (): Feed => h!.grid as unknown as Feed;
+	const root = (): string => path.join(coordDir(), 'connectors');
+
+	it('after a stopFloorFeed()/startFloorFeed() cycle, a request written into the connectors root is still drained', () => {
+		expect(live(root())).toHaveLength(1);
+		feed().stopFloorFeed();
+		expect(live(root())).toHaveLength(0);
+		feed().startFloorFeed();
+
+		// Dropped AFTER the cycle, so armConnectors' own drain-on-arm cannot be what moves it: only a
+		// live watcher's change event can.
+		const reqDir = path.join(root(), 'probe', 'requests');
+		fs.mkdirSync(reqDir, { recursive: true });
+		fs.writeFileSync(path.join(reqDir, 'r1.json'), '{}');
+		for (const w of live(root())) w.listener?.('rename', path.join('probe', 'requests', 'r1.json'));
+
+		expect(fs.existsSync(path.join(reqDir, 'r1.json'))).toBe(false);
+		expect(fs.existsSync(path.join(reqDir, '.done', 'r1.json'))).toBe(true);
+	});
+
+	it('re-arming an armed watcher is a no-op: repeated starts never stack a second connectors watcher', () => {
+		const [w] = live(root());
+		feed().startFloorFeed();
+		feed().startFloorFeed();
+		expect(live(root())).toEqual([w]);
+		expect(field('connectorsWatcher')).toBe(w);
+	});
+
+	it('a start while the single re-arm is pending, then the timer firing, still leaves exactly one watcher', () => {
+		live(root())[0]!.emit('error', eperm());
+		const rearm = timeouts.filter((t) => t.ms === 2000);
+		expect(rearm).toHaveLength(1);
+		feed().startFloorFeed();
+		const [w2] = live(root());
+		expect(w2).toBeDefined();
+		expect(field('connectorsWatcher')).toBe(w2);
+		rearm[0]!.fn();
+		expect(live(root())).toEqual([w2]);
 	});
 });

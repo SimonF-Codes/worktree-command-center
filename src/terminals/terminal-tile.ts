@@ -130,6 +130,9 @@ export class TerminalTile implements StageTile {
 	private remoteOn = false;
 	private centered = false;
 	private readyWatcher: fs.FSWatcher | null = null;
+	/** The pending READY_WATCH_SETTLE_MS check after the ready-marker watcher dies (armReadyWatcher).
+	 *  Cleared by kill(), so it never runs for a tile that has been torn down. */
+	private readyWatchSettleTimer: number | null = null;
 	private nameEl: HTMLElement | null = null;
 	private displayName: string;
 	private pasting = false;
@@ -378,7 +381,9 @@ export class TerminalTile implements StageTile {
 			// after READY_WATCH_SETTLE_MS: on Windows the error fires while the removal is still in
 			// progress. Warn only if the worktree is still there, which means the watcher died for
 			// some other reason and the tile has lost its turn-end signal.
-			window.setTimeout(() => {
+			if (this.readyWatchSettleTimer !== null) window.clearTimeout(this.readyWatchSettleTimer);
+			this.readyWatchSettleTimer = window.setTimeout(() => {
+				this.readyWatchSettleTimer = null;
 				if (!fs.existsSync(dir)) return;
 				console.warn(`[tile] ${this.name}: ready-marker watcher on ${dir} stopped (${describeWatchError(err)}); this tile no longer sees turns end`);
 			}, READY_WATCH_SETTLE_MS);
@@ -856,6 +861,7 @@ export class TerminalTile implements StageTile {
 		this.pacer.dispose();
 		this.readyWatcher?.close();
 		this.readyWatcher = null;
+		if (this.readyWatchSettleTimer !== null) { window.clearTimeout(this.readyWatchSettleTimer); this.readyWatchSettleTimer = null; }
 		this.resizeObs?.disconnect();
 		this.fitThrottle?.dispose();
 		this.fitThrottle = null;
