@@ -29,6 +29,7 @@ import { isolationInstruction, modeChip, sessionMode, writeGateEnv, canEscalate,
 import { claimsDirOf } from '../../pty-sidecar/claims-store.cjs';
 import { loadWebglRenderer, type RendererFallback } from './webgl-renderer';
 import { watchDir, describeWatchError } from './watch-dir';
+import { clipboardIntent } from './clipboard-keys';
 
 function delay(ms: number): Promise<void> {
 	return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -258,19 +259,17 @@ export class TerminalTile implements StageTile {
 		// (plain nav keys included) passes through to Claude untouched.
 		this.term.attachCustomKeyEventHandler((e) => {
 			if (e.type !== 'keydown') return true;
-			if ((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'C')) {
-				if (this.term?.hasSelection()) {
-					const sel = this.term.getSelection();
-					if (sel) {
-						e.preventDefault(); // copy instead of sending ^C (SIGINT)
-						this.writeClipboard(sel);
-						this.term.clearSelection();
-						return false;
-					}
-				}
-				return true; // no selection → let ^C through as an interrupt
+			// Which modifier is the clipboard key depends on the platform (Cmd on a Mac, where
+			// Ctrl+C is always the interrupt and Ctrl+V is Claude's image paste) — see clipboard-keys.ts.
+			const clip = clipboardIntent(e, process.platform, !!this.term?.hasSelection());
+			if (clip === 'copy') {
+				e.preventDefault(); // copy instead of sending ^C (SIGINT)
+				const sel = this.term?.getSelection();
+				if (sel) this.writeClipboard(sel);
+				this.term?.clearSelection();
+				return false;
 			}
-			if ((e.ctrlKey || e.metaKey) && (e.key === 'v' || e.key === 'V')) {
+			if (clip === 'paste') {
 				e.preventDefault(); // suppress the browser's own paste so we don't double-paste
 				this.pasteFromClipboard();
 				return false;

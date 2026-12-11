@@ -74,7 +74,7 @@ import type { SessionEnvProvider } from './private-api';
 declare global {
 	interface Window {
 		wcc: {
-			paths(): Promise<{ sidecarDir: string; userData: string; appRoot: string; version: string; isDev: boolean }>;
+			paths(): Promise<{ sidecarDir: string; userData: string; appRoot: string; version: string; isDev: boolean; envPath?: string }>;
 			checkClaude(): Promise<{ found: boolean; path: string | null }>;
 			clipboardRead(): Promise<string>;
 			clipboardWrite(text: string): Promise<boolean>;
@@ -101,7 +101,11 @@ async function main(): Promise<void> {
 	try {
 		installDomShim();
 
-		const { sidecarDir, userData, appRoot, version, isDev } = await window.wcc.paths();
+		const { sidecarDir, userData, appRoot, version, isDev, envPath } = await window.wcc.paths();
+		// The main process widened PATH to the login shell's on macOS (src/shell-path.ts); take
+		// the same value here, so every spawn from this renderer (the sidecar's `node`, claude,
+		// git, gh) resolves the way it does in the user's terminal.
+		if (envPath && process.platform === 'darwin') process.env.PATH = envPath;
 		const cfg = await window.wcc.getConfig();
 		// Off unless explicitly opted into — a missing or malformed setting reads as off.
 		let autoCloseCfg = parseAutoClose(cfg.autoClose);
