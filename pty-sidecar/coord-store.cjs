@@ -54,11 +54,23 @@ function readHolder(dir, resource) {
 // milliseconds) is broken after GUARD_STALE_MS.
 const GUARD_STALE_MS = 5000;
 const GUARD_WAIT_MS = 3000;
+
+// On Windows a `wx` create of a name whose previous file is still being deleted (another process
+// unlinked it a moment ago, and a handle on it has not closed yet) fails with EPERM or EACCES, not
+// EEXIST. For a lock that is the ordinary "just released" race, so it is retried, not thrown: the
+// throw failed `cos-coord workstream open` outright when two ran at once (CI, windows-latest).
+const deletePending = (e) => process.platform === 'win32' && (e.code === 'EPERM' || e.code === 'EACCES');
+
 function withGuard(file, fn) {
   const g = file + '.guard';
   const deadline = Date.now() + GUARD_WAIT_MS;
   for (;;) {
     try { fs.writeFileSync(g, String(process.pid), { flag: 'wx' }); break; } catch (e) {
+      if (deletePending(e)) {
+        if (Date.now() >= deadline) throw new Error(`coordination guard ${path.basename(g)} stayed busy for ${GUARD_WAIT_MS}ms`);
+        sleepSync(2);
+        continue;
+      }
       if (e.code !== 'EEXIST') throw e;
       let mtime;
       try { mtime = fs.statSync(g).mtimeMs; } catch { continue; } // released meanwhile — retry now
@@ -112,6 +124,7 @@ function acquireAt(file, makePayload, opts = {}) {
       fs.writeFileSync(file, makePayload(), { flag: 'wx' });
       return { ok: true };
     } catch (e) {
+      if (deletePending(e) && Date.now() < deadline) { sleepSync(2); continue; } // released a moment ago (see deletePending)
       if (e.code !== 'EEXIST') throw e;
       const s = readFileState(file);
       if (s.state === 'missing' && vanished++ < 50) continue; // released between the create and the read

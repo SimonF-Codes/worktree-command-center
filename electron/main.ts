@@ -5,9 +5,26 @@ import * as os from 'os';
 import { startRemoteServer } from './remote-server';
 import { pickHosts, accessUrls } from './remote-net';
 import { resolveOnPath } from '../src/resolve-on-path';
+import { resolveAppPath } from '../src/shell-path';
 import { Worker } from 'worker_threads';
 
 const REMOTE_PORT = 7420;
+
+// macOS hands an app opened from Finder or the Dock launchd's bare PATH, so `node` (the pty
+// sidecar), `claude` and `gh` were not found in a packaged Mac build. Take the login shell's
+// PATH before anything spawns — the renderer is started from this process and inherits it,
+// and `paths` below hands it over too. No-op off macOS. See src/shell-path.ts.
+if (process.platform === 'darwin') {
+	const p = resolveAppPath(process.platform);
+	if (p) process.env.PATH = p;
+}
+
+/** Ctrl+1..9 is the shell's digit shortcut; on a Mac Cmd+1..9 is too (Cmd is the app key there,
+ *  and Mission Control can claim Ctrl+digit for switching Spaces). */
+function isShellDigit(input: Electron.Input): boolean {
+	const mod = process.platform === 'darwin' ? input.meta !== input.control : input.control && !input.meta;
+	return mod && !input.alt && !input.shift && !input.isAutoRepeat && /^[1-9]$/.test(input.key);
+}
 let win: BrowserWindow | null = null;
 
 // Dev (`npm start`) vs the installed app. Used only for LABELLING — deliberately NOT for
@@ -87,14 +104,14 @@ function createWindow(): void {
 			event.preventDefault();
 			win.setFullScreen(!win.isFullScreen());
 		}
-		if (input.type === 'keyDown' && input.control && !input.alt && !input.meta && !input.shift && !input.isAutoRepeat && /^[1-9]$/.test(input.key) && win) {
+		if (input.type === 'keyDown' && isShellDigit(input) && win) {
 			event.preventDefault();
 			win.webContents.send('shell:digit', Number(input.key));
 		}
 	});
 
 	// IPC: return resolved paths (isDev drives the on-screen DEV badge)
-	ipcMain.handle('paths', () => ({ sidecarDir, userData, appRoot, version: app.getVersion(), isDev: IS_DEV }));
+	ipcMain.handle('paths', () => ({ sidecarDir, userData, appRoot, version: app.getVersion(), isDev: IS_DEV, envPath: process.env.PATH }));
 
 	// IPC: is the `claude` CLI resolvable on PATH? Every worktree terminal and the usage
 	// probe spawn it via the sidecar; if it isn't installed/on PATH they all fail silently,
@@ -184,7 +201,9 @@ parentPort.on('message', ({ id, command, args, opts }) => {
 	// An absolute path to an .exe (gh from winget's folder) is used as-is, never doubled.
 	const exe = process.platform === 'win32' ? (/\\.exe$/i.test(command) ? command : command + '.exe') : command;
 	let proc;
-	try { proc = spawn(exe, args, { cwd: opts && opts.cwd, windowsHide: true }); }
+	// detached off Windows: the child leads its own process group, so the timeout's
+	// kill(-pid) reaches it and its children (without it that kill threw and the child lived on).
+	try { proc = spawn(exe, args, { cwd: opts && opts.cwd, windowsHide: true, detached: process.platform !== 'win32' }); }
 	catch (err) { parentPort.postMessage({ id, r: { stdout: '', stderr: '', code: null, timedOut: false, error: String(err && err.message) } }); return; }
 	let stdout = '', stderr = '', settled = false;
 	const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); parentPort.postMessage({ id, r }); };
@@ -251,7 +270,7 @@ app.on('web-contents-created', (_e, contents) => {
 			win.setFullScreen(!win.isFullScreen());
 			return;
 		}
-		if (input.control && !input.alt && !input.meta && !input.shift && /^[1-9]$/.test(input.key)) {
+		if (isShellDigit(input)) {
 			event.preventDefault();
 			win.webContents.send('shell:digit', Number(input.key));
 		}
@@ -264,6 +283,11 @@ app.on('activate', () => {
 	if (BrowserWindow.getAllWindows().length === 0) createWindow();
 });
 
+// Quit when the window closes — on macOS too, against the platform's habit. The window owns
+// every live claude process and createWindow() registers the IPC handlers and the phone server,
+// so the Dock's "reopen" used to call it a second time and throw (a handler can be registered
+// only once; port 7420 was already bound). Quitting is the honest state: nothing survives the
+// window anyway.
 app.on('window-all-closed', () => {
-	if (process.platform !== 'darwin') app.quit();
+	app.quit();
 });

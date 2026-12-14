@@ -5,6 +5,31 @@ landed on `main`.
 
 ## Unreleased
 
+**🍎 The app runs from Finder and the Dock on macOS**
+- A Mac app opened from Finder, the Dock or Spotlight gets launchd's bare PATH
+  (`/usr/bin:/bin:/usr/sbin:/sbin`), so the packaged build could not find `node` for the pty
+  sidecar, `claude` or `gh`: every tile failed to start and the "claude not found" banner showed
+  with Claude installed. On macOS the app now asks the login shell for its PATH once at startup
+  (`src/shell-path.ts`) and puts it first, with Homebrew, `~/.local/bin` and a few other install
+  folders as a floor. Windows and Linux are unchanged.
+- Closing the window now quits the app on macOS too. The Dock's reopen called `createWindow()` a
+  second time, which re-registered the IPC handlers and the phone server's port and threw.
+- In a terminal tile and the overseer console, Cmd+C / Cmd+V copy and paste on a Mac, and Ctrl+C
+  is always the interrupt (it used to copy when text was selected). Ctrl+V reaches Claude, which
+  reads it as an image paste. Windows and Linux keys are unchanged.
+- Cmd+1–9 works as the shell's digit shortcut on a Mac, as Ctrl+1–9 does elsewhere.
+- A git/gh command that timed out could not be killed on macOS or Linux: the runner's `kill(-pid)`
+  needs the child to lead its own process group, and it did not. It is spawned detached now.
+- `run-dev.command` starts the dev build with a double-click on a Mac, like `run-dev.bat`.
+- CI runs the unit tests on `macos-latest` as well.
+
+**🔒 Two coordination commands at once no longer fail on Windows**
+- `cos-coord workstream open` (and every other command that takes a coordination lock) could
+  fail with `EPERM` when two ran together on Windows. Windows reports a lock file that another
+  process has just released, and is still deleting, as `EPERM` / `EACCES` rather than `EEXIST`, and
+  the lock code threw on anything but `EEXIST`. It now waits and retries on those, within the same
+  deadline. Seen in CI's Windows leg.
+
 **🆘 "Needs help" no longer fires at a worker that is still working**
 - The help flag came from `looksErrored`, a bare match on words such as *error* or *failed*
   anywhere in the last 20 lines. Nothing checked whether the session was mid-turn. So a working

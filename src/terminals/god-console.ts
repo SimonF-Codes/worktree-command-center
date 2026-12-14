@@ -18,6 +18,7 @@ import { NoticeGate } from './notice-gate';
 import { watchDir, describeWatchError } from './watch-dir';
 import { ResumeProbe, shouldStartFresh } from './resume-fallback';
 import { orphanTranscripts, pickResumeFile, projectDirName, stillSuperseded, supersede, type JobRecord, type Transcript } from './resume-target';
+import { clipboardIntent } from './clipboard-keys';
 
 /** How long a released backlog waits before being typed in, so the keystroke that emptied the box
  *  lands first. Nothing to do with the 250/900ms Enter pair in writeNotice. */
@@ -166,26 +167,25 @@ export class GodConsole {
 		// else passes through to Claude untouched.
 		this.term.attachCustomKeyEventHandler((e) => {
 			if (e.type !== 'keydown') return true;
-			if ((e.ctrlKey || e.metaKey) && (e.key === 'v' || e.key === 'V')) {
+			// Copy: Ctrl/Cmd+Shift+C always copies the selection; plain Ctrl/Cmd+C copies ONLY
+			// when there is a selection — otherwise it must fall through to Claude as the
+			// interrupt (SIGINT), which is what Ctrl+C means in a terminal. On a Mac the clipboard
+			// key is Cmd alone, and Ctrl+C / Ctrl+V always reach Claude (see clipboard-keys.ts).
+			const hasSel = !!this.term?.hasSelection();
+			const clip = clipboardIntent(e, process.platform, hasSel || e.shiftKey);
+			if (clip === 'paste') {
 				e.preventDefault(); // suppress the browser's own paste so we don't double-paste
 				this.pasteFromClipboard();
 				return false;
 			}
-			// Copy: Ctrl/Cmd+Shift+C always copies the selection; plain Ctrl/Cmd+C copies ONLY
-			// when there is a selection — otherwise it must fall through to Claude as the
-			// interrupt (SIGINT), which is what Ctrl+C means in a terminal.
-			if ((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'C')) {
-				const hasSel = !!this.term?.hasSelection();
-				if (e.shiftKey || hasSel) {
-					if (hasSel) {
-						const sel = this.term!.getSelection();
-						if (sel) this.writeClipboard(sel);
-						this.term!.clearSelection();
-					}
-					e.preventDefault();
-					return false;
+			if (clip === 'copy') {
+				if (hasSel) {
+					const sel = this.term!.getSelection();
+					if (sel) this.writeClipboard(sel);
+					this.term!.clearSelection();
 				}
-				return true; // no selection → let plain Ctrl+C through as interrupt
+				e.preventDefault();
+				return false;
 			}
 			const intent = scrollIntentForKey(e);
 			if (!intent) return true;

@@ -88,6 +88,29 @@ jobs:
       # only Windows can answer is whether the real-git tests agree with git about paths.
       - name: Unit tests
         run: npm test
+  # The same check for macOS: the real-git suites and every `process.platform === 'darwin'`
+  # branch (paths, PATH, keys) only show what they do on a Mac runner. Its own job for the same
+  # reason as verify-windows.
+  verify-macos:
+    name: Test (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build bundles
+        run: npm run build
+
   changelog:
     name: CHANGELOG updated
     runs-on: ubuntu-latest

@@ -87,6 +87,13 @@ npm run install-local   # install/refresh it as a Windows app (see below)
 Requires Node 20.19+ or 22.12+ (the test toolchain's native bindings need it) and Git on PATH.
 Claude Code (`claude`) must be installed and on PATH.
 
+On a Mac, double-click `run-dev.command` to start the dev build (the twin of `run-dev.bat`).
+The app reads your login shell's PATH when it starts, so `node`, `claude` and `gh` installed
+by Homebrew, nvm, Volta or Claude's own installer are found even when the app is opened from
+Finder or the Dock. In a terminal, Cmd+C / Cmd+V copy and paste; Ctrl+C is always the
+interrupt and Ctrl+V reaches Claude (its image paste). Cmd+1–9 does what Ctrl+1–9 does on
+Windows. Closing the window quits the app, since every session lives in it.
+
 ### macOS code signing
 
 `npm run dist:mac` builds unsigned by default, which is fine to run locally (no
@@ -125,7 +132,7 @@ installed copy with your latest code. If a `private/` overlay is present it is
 compiled in; those installers go to the gitignored `release-private/` (separate from
 public `release/` artifacts) and are meant to stay on your machine.
 
-The installed app still resolves `node.exe`, `git`, and `claude` from PATH at runtime.
+The installed app still resolves `node` (`node.exe` on Windows), `git`, and `claude` from PATH at runtime.
 
 ### Troubleshooting
 
