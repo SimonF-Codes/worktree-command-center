@@ -23,6 +23,13 @@ landed on `main`.
 - `run-dev.command` starts the dev build with a double-click on a Mac, like `run-dev.bat`.
 - CI runs the unit tests on `macos-latest` as well.
 
+**🔒 Two coordination commands at once no longer fail on Windows**
+- `cos-coord workstream open` (and every other command that takes a coordination lock) could
+  fail with `EPERM` when two ran together on Windows. Windows reports a lock file that another
+  process has just released, and is still deleting, as `EPERM` / `EACCES` rather than `EEXIST`, and
+  the lock code threw on anything but `EEXIST`. It now waits and retries on those, within the same
+  deadline. Seen in CI's Windows leg.
+
 **🆘 "Needs help" no longer fires at a worker that is still working**
 - The help flag came from `looksErrored`, a bare match on words such as *error* or *failed*
   anywhere in the last 20 lines. Nothing checked whether the session was mid-turn. So a working
